@@ -1,0 +1,10 @@
+build/
+*.o
+*.a
+*.com
+*.img
+*.iso
+*.tar.gz
+node_modules/
+__pycache__/
+.env

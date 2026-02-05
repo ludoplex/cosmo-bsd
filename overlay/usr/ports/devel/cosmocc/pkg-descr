@@ -1,0 +1,23 @@
+Cosmopolitan C/C++ Compiler Toolchain (cosmocc)
+
+cosmocc is a cross-compilation toolchain based on GCC that produces Actually
+Portable Executables (APE) using Cosmopolitan Libc. APE binaries are
+polyglot files that run natively on Linux, macOS, Windows, FreeBSD, OpenBSD,
+and NetBSD without modification.
+
+The toolchain includes:
+  - cosmocc:  C compiler wrapper (GCC-based)
+  - cosmoc++: C++ compiler wrapper
+  - cosmoar:  Archive/library tool
+  - Complete Cosmopolitan Libc headers and libraries
+  - Cross-compilation support for x86_64 and aarch64
+
+Binaries produced by cosmocc are statically linked and fully self-contained.
+They require no shared libraries, no runtime dependencies, and no installation
+step — just download and run.
+
+This port installs the pre-built toolchain. The cosmocc tools themselves are
+assimilated to native FreeBSD ELF at install time for seamless operation.
+
+See also: USES=cosmopolitan in the ports framework for building any
+compatible port as an APE binary.

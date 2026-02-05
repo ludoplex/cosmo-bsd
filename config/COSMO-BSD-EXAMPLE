@@ -1,0 +1,161 @@
+# ============================================================================
+# COSMO-BSD — Minimal FreeBSD Kernel Configuration
+# ============================================================================
+# Based on GENERIC but stripped down for cosmo-bsd.
+# This kernel is designed to boot from a ramdisk with APE userland.
+#
+# To use: cp config/COSMO-BSD /usr/src/sys/amd64/conf/COSMO-BSD
+#         cd /usr/src && make buildkernel KERNCONF=COSMO-BSD
+# ============================================================================
+
+cpu         HAMMER
+ident       COSMO-BSD
+
+makeoptions DEBUG=-g            # Build kernel with gdb(1) debug symbols
+makeoptions WITH_CTF=1          # Run ctfconvert(1) for DTrace support
+
+# ---------------------------------------------------------------------------
+# Core options
+# ---------------------------------------------------------------------------
+options     SCHED_ULE           # ULE scheduler
+options     PREEMPTION          # Enable kernel thread preemption
+options     INET                # InterNETworking
+options     INET6               # IPv6
+options     TCP_OFFLOAD         # TCP offload
+options     SCTP                # Stream Control Transmission Protocol
+options     FFS                 # Berkeley Fast Filesystem
+options     SOFTUPDATES         # Enable FFS soft updates support
+options     UFS_ACL             # Support for access control lists
+options     UFS_DIRHASH         # Improve performance on big directories
+options     UFS_GJOURNAL        # Enable gjournal-based UFS journaling
+options     MSDOSFS             # MSDOS Filesystem
+options     CD9660              # ISO 9660 Filesystem
+options     PROCFS              # Process filesystem (requires PSEUDOFS)
+options     PSEUDOFS            # Pseudo-filesystem framework
+options     TMPFS               # Efficient memory filesystem
+options     GEOM_PART_GPT       # GUID Partition Tables
+options     GEOM_LABEL          # Provides labelization
+options     COMPAT_FREEBSD32    # Compatible with i386 binaries
+options     COMPAT_FREEBSD11    # Compatible with FreeBSD11
+options     COMPAT_FREEBSD12    # Compatible with FreeBSD12
+options     COMPAT_FREEBSD13    # Compatible with FreeBSD13
+options     KTRACE              # ktrace(1) support
+options     STACK               # stack(9) support
+options     SYSVSHM             # SYSV-style shared memory
+options     SYSVMSG             # SYSV-style message queues
+options     SYSVSEM             # SYSV-style semaphores
+options     _KPOSIX_PRIORITY_SCHEDULING # POSIX P1003_1B real-time extensions
+options     PRINTF_BUFR_SIZE=128 # Prevent printf output being abs interleaved
+options     KBD_INSTALL_CDEV    # install a CDEV entry in /dev
+
+# ---------------------------------------------------------------------------
+# Memory disk (CRITICAL for mfsBSD-style boot)
+# ---------------------------------------------------------------------------
+options     MD_ROOT             # MD is a potential root device
+options     MD_ROOT_READONLY    # Make MD root read-only by default
+device      md                  # Memory "disks"
+
+# ---------------------------------------------------------------------------
+# APE / Cosmopolitan compatibility
+# ---------------------------------------------------------------------------
+# APE binaries use Linux ABI features; enable linuxulator
+options     COMPAT_LINUX        # Linux binary compatibility
+options     COMPAT_LINUX32      # Linux 32-bit compatibility
+options     LINPROCFS           # Linux-compatible procfs
+options     LINSYSFS            # Linux-compatible sysfs
+
+# Allow W+X mappings (needed for APE's self-modifying bootstrap)
+# TODO: Investigate if APE binaries on FreeBSD need this or use
+#       the native FreeBSD ELF path instead.
+# options   KERN_ELF_ALLOW_WX   # Allow W+X ELF mappings
+
+# ---------------------------------------------------------------------------
+# Bus and device support
+# ---------------------------------------------------------------------------
+device      acpi
+device      pci
+
+# ATA/SCSI peripherals
+device      scbus               # SCSI bus (required for ATA/SCSI)
+device      da                  # Direct Access (SCSI disk and SCSI-like)
+device      cd                  # CD-ROM
+device      pass                # Passthrough device
+
+# ATA controllers
+device      ahci                # AHCI-compatible SATA controllers
+device      ata                 # Legacy ATA/ATAPI controllers
+
+# NVMe
+device      nvme                # NVMe support
+device      nvd                 # NVMe disk driver
+
+# VirtIO (for QEMU/KVM)
+device      virtio              # Generic VirtIO bus
+device      virtio_pci          # VirtIO PCI device
+device      vtnet               # VirtIO Ethernet device
+device      virtio_blk          # VirtIO Block device
+device      virtio_scsi         # VirtIO SCSI device
+device      virtio_balloon      # VirtIO Memory Balloon device
+device      virtio_random       # VirtIO Entropy device
+device      virtio_console      # VirtIO Console device
+
+# ---------------------------------------------------------------------------
+# Networking
+# ---------------------------------------------------------------------------
+device      loop                # Loopback
+device      ether               # Ethernet
+device      bpf                 # Berkeley packet filter
+device      vlan                # 802.1q
+device      tuntap              # TUN/TAP
+
+# Common NICs (for hardware boot)
+device      em                  # Intel PRO/1000
+device      igb                 # Intel PRO/1000 PCI-Express
+device      re                  # Realtek 8139C+/8169/8169S/8110S
+
+# ---------------------------------------------------------------------------
+# Console and I/O
+# ---------------------------------------------------------------------------
+device      uart                # Generic UART
+device      vt                  # Newcons (virtual terminal)
+device      vt_vga              # VGA backend
+device      vt_efifb            # EFI framebuffer backend
+device      kbdmux              # Keyboard multiplexer
+device      atkbdc              # AT keyboard controller
+device      atkbd               # AT keyboard
+device      psm                 # PS/2 mouse
+
+# Serial console (important for headless/QEMU)
+device      sio                 # 8250/16[45]50 serial
+options     CONSPEED=115200     # Serial console speed
+
+# ---------------------------------------------------------------------------
+# USB
+# ---------------------------------------------------------------------------
+device      uhci                # UHCI PCI->USB interface
+device      ohci                # OHCI PCI->USB interface
+device      ehci                # EHCI PCI->USB interface
+device      xhci                # XHCI PCI->USB interface
+device      usb                 # USB Bus
+device      ukbd                # USB Keyboard
+device      umass               # USB Mass Storage
+
+# ---------------------------------------------------------------------------
+# Pseudo devices
+# ---------------------------------------------------------------------------
+device      crypto              # core crypto support
+device      loop                # Network loopback
+device      random              # Entropy device
+device      ether               # Ethernet support
+device      firmware            # firmware assist module
+
+# ---------------------------------------------------------------------------
+# Removed from GENERIC (to reduce size)
+# ---------------------------------------------------------------------------
+# No sound support
+# No wireless
+# No Bluetooth
+# No FireWire
+# No RAID controllers (except software GEOM)
+# No legacy ISA bus
+# No PCMCIA/CardBus

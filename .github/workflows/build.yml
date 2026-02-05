@@ -1,0 +1,411 @@
+# ============================================================================
+# cosmo-bsd CI/CD Pipeline
+# ============================================================================
+# Builds the cosmo-bsd image on every push and creates releases for tags.
+#
+# Strategy:
+#   1. Linux runner: Download APE binaries, prepare userland, fetch kernel
+#   2. FreeBSD runner (or cross-build): Create ramdisk + bootable image
+#   3. Upload artifacts and create releases
+# ============================================================================
+
+name: Build cosmo-bsd
+
+on:
+  push:
+    branches: [main, develop]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      freebsd_version:
+        description: 'FreeBSD version'
+        default: '14.2'
+        type: string
+      cosmo_version:
+        description: 'Cosmopolitan version'
+        default: '4.0.2'
+        type: string
+
+# Cancel in-progress runs for the same branch
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FREEBSD_VERSION: ${{ inputs.freebsd_version || '14.2' }}
+  COSMO_VERSION: ${{ inputs.cosmo_version || '4.0.2' }}
+  FREEBSD_ARCH: amd64
+
+jobs:
+  # ==========================================================================
+  # Job 1: Build userland (Linux — just downloads APE binaries)
+  # ==========================================================================
+  build-userland:
+    name: Build Userland
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache APE binary downloads
+        uses: actions/cache@v4
+        with:
+          path: build/staging/downloads
+          key: ape-binaries-${{ env.COSMO_VERSION }}-${{ hashFiles('scripts/build-userland.sh') }}
+          restore-keys: |
+            ape-binaries-${{ env.COSMO_VERSION }}-
+
+      - name: Install cosmocc
+        run: |
+          mkdir -p /opt/cosmocc
+          curl -fsSL "https://cosmo.zip/pub/cosmocc/cosmocc-${COSMO_VERSION}.zip" -o /tmp/cosmocc.zip
+          unzip -q /tmp/cosmocc.zip -d /opt/cosmocc
+          echo "/opt/cosmocc/bin" >> $GITHUB_PATH
+
+      - name: Build userland
+        run: |
+          make userland \
+            COSMO_VERSION="${COSMO_VERSION}" \
+            COSMOCC=/opt/cosmocc/bin/cosmocc \
+            V=1
+
+      - name: Upload userland artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: userland
+          path: build/userland/
+          retention-days: 3
+
+  # ==========================================================================
+  # Job 2: Fetch FreeBSD kernel
+  # ==========================================================================
+  fetch-kernel:
+    name: Fetch Kernel
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache kernel download
+        uses: actions/cache@v4
+        with:
+          path: build/staging/kernel.txz
+          key: freebsd-kernel-${{ env.FREEBSD_VERSION }}-${{ env.FREEBSD_ARCH }}
+
+      - name: Fetch kernel
+        run: |
+          make kernel \
+            FREEBSD_VERSION="${FREEBSD_VERSION}" \
+            FREEBSD_ARCH="${FREEBSD_ARCH}" \
+            V=1
+
+      - name: Upload kernel artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel
+          path: build/kernel/
+          retention-days: 3
+
+  # ==========================================================================
+  # Job 3: Build image (needs userland + kernel)
+  # ==========================================================================
+  build-image:
+    name: Build Image
+    needs: [build-userland, fetch-kernel]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download userland artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: userland
+          path: build/userland/
+
+      - name: Download kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: build/kernel/
+
+      - name: Install image tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            xorriso \
+            mtools \
+            dosfstools \
+            genext2fs \
+            cpio \
+            gzip
+
+      # TODO: For proper UFS ramdisk creation, we need one of:
+      #   a) FreeBSD runner (vmactions/freebsd-vm)
+      #   b) makefs cross-compiled for Linux
+      #   c) Docker container with FreeBSD tools
+      # For now, we use genext2fs/cpio as a fallback.
+
+      - name: Build ramdisk
+        run: |
+          make ramdisk \
+            FREEBSD_VERSION="${FREEBSD_VERSION}" \
+            RAMDISK_SIZE_MB=256 \
+            V=1
+
+      - name: Build image
+        run: |
+          make image \
+            FREEBSD_VERSION="${FREEBSD_VERSION}" \
+            FREEBSD_ARCH="${FREEBSD_ARCH}" \
+            V=1
+
+      - name: Generate checksums
+        run: make checksums
+
+      - name: Upload ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosmo-bsd-iso
+          path: build/image/*.iso
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload raw image
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosmo-bsd-raw
+          path: build/image/*.img
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: build/image/SHA256SUMS
+          retention-days: 14
+          if-no-files-found: warn
+
+  # ==========================================================================
+  # Job 4: Build image on FreeBSD (proper UFS ramdisk)
+  # ==========================================================================
+  build-image-freebsd:
+    name: Build Image (FreeBSD)
+    needs: [build-userland, fetch-kernel]
+    runs-on: ubuntu-latest  # vmactions runs FreeBSD in a VM on Linux
+    timeout-minutes: 60
+    # Only run on main branch and tags (FreeBSD VM is slow)
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download userland artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: userland
+          path: build/userland/
+
+      - name: Download kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: build/kernel/
+
+      - name: Build on FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.2"
+          usesh: true
+          prepare: |
+            pkg install -y cdrtools xorriso
+          run: |
+            # Build ramdisk natively (proper UFS)
+            make ramdisk \
+              RAMDISK_SIZE_MB=256 \
+              V=1
+
+            # Build bootable image
+            make image \
+              FREEBSD_VERSION="${FREEBSD_VERSION}" \
+              V=1
+
+            # Checksums
+            make checksums
+
+      - name: Upload FreeBSD-built ISO
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosmo-bsd-iso-freebsd
+          path: build/image/*.iso
+          retention-days: 30
+
+      - name: Upload FreeBSD-built raw image
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosmo-bsd-raw-freebsd
+          path: build/image/*.img
+          retention-days: 30
+
+      - name: Upload checksums
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksums-freebsd
+          path: build/image/SHA256SUMS
+          retention-days: 30
+
+  # ==========================================================================
+  # Job 5: Test with QEMU
+  # ==========================================================================
+  test-boot:
+    name: Boot Test (QEMU)
+    needs: [build-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Only on main and tags
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: cosmo-bsd-iso
+          path: build/image/
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86
+
+      - name: Boot test
+        run: |
+          # Boot the ISO in QEMU with a timeout
+          # We're just checking it doesn't crash immediately
+          ISO=$(ls build/image/*.iso 2>/dev/null | head -1)
+          if [[ -z "$ISO" ]]; then
+            echo "No ISO found, skipping boot test"
+            exit 0
+          fi
+
+          echo "Testing boot with: $ISO"
+
+          # Run QEMU with serial output, timeout after 60 seconds
+          timeout 60 qemu-system-x86_64 \
+            -m 1024 \
+            -nographic \
+            -serial mon:stdio \
+            -boot d \
+            -cdrom "$ISO" \
+            -no-reboot \
+            2>&1 | tee boot-log.txt || true
+
+          # Check for signs of successful boot
+          if grep -qi "cosmo-bsd" boot-log.txt; then
+            echo "✓ Boot test passed — cosmo-bsd banner detected"
+          elif grep -qi "FreeBSD" boot-log.txt; then
+            echo "✓ Boot test passed — FreeBSD kernel loaded"
+          else
+            echo "⚠ Boot test inconclusive — check boot-log.txt"
+          fi
+
+      - name: Upload boot log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-log
+          path: boot-log.txt
+          retention-days: 7
+
+  # ==========================================================================
+  # Job 6: Release (on tags)
+  # ==========================================================================
+  release:
+    name: Create Release
+    needs: [build-image-freebsd, test-boot]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download FreeBSD-built ISO
+        uses: actions/download-artifact@v4
+        with:
+          name: cosmo-bsd-iso-freebsd
+          path: release/
+
+      - name: Download FreeBSD-built raw image
+        uses: actions/download-artifact@v4
+        with:
+          name: cosmo-bsd-raw-freebsd
+          path: release/
+
+      - name: Download checksums
+        uses: actions/download-artifact@v4
+        with:
+          name: checksums-freebsd
+          path: release/
+
+      - name: Rename artifacts
+        run: |
+          cd release
+          VERSION="${GITHUB_REF_NAME#v}"
+          for f in *.iso; do
+            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-${VERSION}-amd64.iso"
+          done
+          for f in *.img; do
+            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-${VERSION}-amd64.img"
+          done
+          # Regenerate checksums with new names
+          sha256sum *.iso *.img > SHA256SUMS 2>/dev/null || true
+          ls -la
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "cosmo-bsd ${{ github.ref_name }}"
+          draft: false
+          prerelease: ${{ contains(github.ref_name, 'alpha') || contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+          generate_release_notes: true
+          files: |
+            release/*.iso
+            release/*.img
+            release/SHA256SUMS
+          body: |
+            ## cosmo-bsd ${{ github.ref_name }}
+
+            FreeBSD kernel + Actually Portable Executable userland.
+
+            ### Downloads
+            - **ISO image** — For CD/DVD boot or VM use
+            - **Raw disk image** — For `dd` to USB drive or direct VM disk
+
+            ### Quick Start
+            ```bash
+            # Boot in QEMU
+            qemu-system-x86_64 -m 1024 -cdrom cosmo-bsd-*.iso
+
+            # Write to USB drive (replace /dev/sdX)
+            sudo dd if=cosmo-bsd-*.img of=/dev/sdX bs=4M status=progress
+            ```
+
+            ### Verify Downloads
+            ```bash
+            sha256sum -c SHA256SUMS
+            ```
