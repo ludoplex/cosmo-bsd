@@ -1,0 +1,18 @@
+{
+  "name": "test-add",
+  "description": "Add two numbers (deterministic test skill)",
+  "input": {
+    "type": "object",
+    "properties": {
+      "a": { "type": "integer", "description": "First number" },
+      "b": { "type": "integer", "description": "Second number" }
+    },
+    "required": ["a", "b"]
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "sum": { "type": "integer", "description": "Sum of a + b" }
+    }
+  }
+}

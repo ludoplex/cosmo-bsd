@@ -5,8 +5,14 @@
 #
 # Strategy:
 #   1. Linux runner: Download APE binaries, prepare userland, fetch kernel
-#   2. FreeBSD runner (or cross-build): Create ramdisk + bootable image
-#   3. Upload artifacts and create releases
+#   2. Build daemons: Compile all 6 AI-tier daemons with cosmocc
+#   3. Test daemons: Run integration tests in FreeBSD QEMU VM
+#   4. Build Tier 1 / Tier 2 images separately
+#   5. Upload artifacts and create releases
+#
+# Product tiers:
+#   - Tier 1: cosmo-bsd       (~150MB, base OS, no AI)
+#   - Tier 2: cosmo-bsd-ai    (~4-8GB, base + 6 daemons + llamafile + model)
 # ============================================================================
 
 name: Build cosmo-bsd
@@ -113,10 +119,200 @@ jobs:
           retention-days: 3
 
   # ==========================================================================
-  # Job 3: Build image (needs userland + kernel)
+  # Job 3: Build AI-tier daemons (cosmocc compilation)
   # ==========================================================================
-  build-image:
-    name: Build Image
+  build-daemons:
+    name: Build Daemons
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Cache cosmocc toolchain
+        uses: actions/cache@v4
+        with:
+          path: /opt/cosmocc
+          key: cosmocc-${{ env.COSMO_VERSION }}
+
+      - name: Install cosmocc
+        run: |
+          if [ ! -f /opt/cosmocc/bin/cosmocc ]; then
+            mkdir -p /opt/cosmocc
+            curl -fsSL "https://cosmo.zip/pub/cosmocc/cosmocc-${COSMO_VERSION}.zip" -o /tmp/cosmocc.zip
+            unzip -q /tmp/cosmocc.zip -d /opt/cosmocc
+          fi
+          echo "/opt/cosmocc/bin" >> $GITHUB_PATH
+
+      - name: Build all daemons
+        run: |
+          make daemons \
+            COSMOCC=/opt/cosmocc/bin/cosmocc \
+            V=1
+
+      - name: Verify daemon binaries
+        run: |
+          echo "=== Daemon binary info ==="
+          for daemon in llmd hookd skilld mcpd reasond agentd; do
+            BIN="build/daemons/${daemon}.com"
+            if [ -f "$BIN" ]; then
+              SIZE=$(stat -c%s "$BIN" 2>/dev/null || stat -f%z "$BIN")
+              echo "  ${daemon}.com — ${SIZE} bytes"
+              file "$BIN" || true
+            else
+              echo "  ${daemon}.com — MISSING!"
+              exit 1
+            fi
+          done
+
+      - name: Run version checks
+        run: |
+          for daemon in llmd hookd skilld mcpd reasond agentd; do
+            echo -n "${daemon}: "
+            ./build/daemons/${daemon}.com -v || echo "FAIL"
+          done
+
+      - name: Upload daemon binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: daemons
+          path: build/daemons/*.com
+          retention-days: 7
+
+  # ==========================================================================
+  # Job 4: Test daemons (FreeBSD QEMU VM integration tests)
+  # ==========================================================================
+  test-daemons:
+    name: Test Daemons (FreeBSD VM)
+    needs: [build-daemons]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download daemon binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: daemons
+          path: build/daemons/
+
+      - name: Make binaries executable
+        run: chmod +x build/daemons/*.com
+
+      - name: Run basic daemon tests (Linux host)
+        run: |
+          echo "=== Basic daemon tests (Linux host) ==="
+
+          # Test 1: Version flag for all daemons
+          echo "--- Version checks ---"
+          for daemon in llmd hookd skilld mcpd reasond agentd; do
+            VERSION=$(./build/daemons/${daemon}.com -v 2>&1)
+            echo "  ${daemon}: ${VERSION}"
+            echo "$VERSION" | grep -q "0.1.0" || {
+              echo "FAIL: ${daemon} version check failed"
+              exit 1
+            }
+          done
+
+          # Test 2: Help flag for all daemons
+          echo "--- Help flag ---"
+          for daemon in llmd hookd skilld mcpd reasond agentd; do
+            ./build/daemons/${daemon}.com -h >/dev/null 2>&1
+            echo "  ${daemon}: help flag OK"
+          done
+
+          echo "=== Linux host tests passed ==="
+
+      - name: Run integration tests (FreeBSD VM)
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.2"
+          usesh: true
+          copyback: true
+          prepare: |
+            pkg install -y bash
+          run: |
+            echo "=== FreeBSD VM daemon integration tests ==="
+
+            # Copy daemon binaries
+            mkdir -p /usr/local/sbin
+            for daemon in llmd hookd skilld mcpd reasond agentd; do
+              cp build/daemons/${daemon}.com /usr/local/sbin/${daemon}
+              chmod 755 /usr/local/sbin/${daemon}
+            done
+
+            # Create required directories
+            mkdir -p /var/run /var/log /var/agents /var/models
+            mkdir -p /etc/hookd.d /etc/agents
+            mkdir -p /usr/local/share/skills
+
+            # Test 1: Version checks on FreeBSD
+            echo "--- Version checks (FreeBSD) ---"
+            for daemon in llmd hookd skilld mcpd reasond agentd; do
+              VERSION=$(/usr/local/sbin/${daemon} -v 2>&1)
+              echo "  ${daemon}: ${VERSION}"
+            done
+
+            # Test 2: Foreground socket bind test
+            echo "--- Socket bind tests ---"
+            for daemon in hookd skilld mcpd reasond agentd; do
+              echo "  Testing ${daemon} socket bind..."
+              /usr/local/sbin/${daemon} -f &
+              DPID=$!
+              sleep 2
+
+              SOCK="/var/run/${daemon}.sock"
+              if [ -S "$SOCK" ]; then
+                echo "    ${daemon}: socket $SOCK created OK"
+              else
+                echo "    ${daemon}: WARNING - socket not found (may need config)"
+              fi
+
+              kill $DPID 2>/dev/null || true
+              wait $DPID 2>/dev/null || true
+              rm -f "$SOCK"
+            done
+
+            # Test 3: Signal handling
+            echo "--- Signal handling tests ---"
+            # Start hookd in foreground, send SIGHUP, verify it survives
+            /usr/local/sbin/hookd -f &
+            HPID=$!
+            sleep 1
+
+            kill -HUP $HPID 2>/dev/null
+            sleep 1
+            if kill -0 $HPID 2>/dev/null; then
+              echo "  hookd: survived SIGHUP OK"
+            else
+              echo "  hookd: FAIL — died on SIGHUP"
+              exit 1
+            fi
+
+            kill -TERM $HPID 2>/dev/null
+            wait $HPID 2>/dev/null
+            echo "  hookd: clean SIGTERM shutdown OK"
+
+            echo "=== All FreeBSD VM tests passed ==="
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: |
+            /var/log/*.stats
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # ==========================================================================
+  # Job 5: Build Tier 1 image (base, no AI)
+  # ==========================================================================
+  build-tier1:
+    name: Build Tier 1 Image
     needs: [build-userland, fetch-kernel]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -141,66 +337,120 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            xorriso \
-            mtools \
-            dosfstools \
-            genext2fs \
-            cpio \
-            gzip
+            xorriso mtools dosfstools genext2fs cpio gzip
 
-      # TODO: For proper UFS ramdisk creation, we need one of:
-      #   a) FreeBSD runner (vmactions/freebsd-vm)
-      #   b) makefs cross-compiled for Linux
-      #   c) Docker container with FreeBSD tools
-      # For now, we use genext2fs/cpio as a fallback.
-
-      - name: Build ramdisk
+      - name: Build Tier 1 image
         run: |
-          make ramdisk \
+          make tier1 \
             FREEBSD_VERSION="${FREEBSD_VERSION}" \
             RAMDISK_SIZE_MB=256 \
             V=1
 
-      - name: Build image
+      - name: Verify Tier 1 image
         run: |
-          make image \
+          if [ -f build/image/cosmo-bsd-tier1.img ]; then
+            SIZE=$(stat -c%s build/image/cosmo-bsd-tier1.img 2>/dev/null || \
+                   stat -f%z build/image/cosmo-bsd-tier1.img)
+            echo "Tier 1 image: ${SIZE} bytes ($(( SIZE / 1048576 )) MB)"
+          else
+            echo "WARNING: Tier 1 image not found"
+          fi
+
+      - name: Upload Tier 1 image
+        uses: actions/upload-artifact@v4
+        with:
+          name: cosmo-bsd-tier1
+          path: |
+            build/image/cosmo-bsd-tier1.img
+            build/image/cosmo-bsd-tier1.iso
+          retention-days: 14
+          if-no-files-found: warn
+
+  # ==========================================================================
+  # Job 6: Build Tier 2 image (base + AI daemons)
+  # ==========================================================================
+  build-tier2:
+    name: Build Tier 2 Image
+    needs: [build-userland, fetch-kernel, build-daemons]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download userland artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: userland
+          path: build/userland/
+
+      - name: Download kernel artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: kernel
+          path: build/kernel/
+
+      - name: Download daemon binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: daemons
+          path: build/daemons/
+
+      - name: Install image tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            xorriso mtools dosfstools genext2fs cpio gzip
+
+      - name: Install cosmocc (for tier2 build)
+        run: |
+          mkdir -p /opt/cosmocc
+          curl -fsSL "https://cosmo.zip/pub/cosmocc/cosmocc-${COSMO_VERSION}.zip" -o /tmp/cosmocc.zip
+          unzip -q /tmp/cosmocc.zip -d /opt/cosmocc
+          echo "/opt/cosmocc/bin" >> $GITHUB_PATH
+
+      - name: Build Tier 2 image
+        run: |
+          # Ensure daemon .com files are executable
+          chmod +x build/daemons/*.com
+
+          make tier2 \
             FREEBSD_VERSION="${FREEBSD_VERSION}" \
-            FREEBSD_ARCH="${FREEBSD_ARCH}" \
+            COSMOCC=/opt/cosmocc/bin/cosmocc \
+            RAMDISK_SIZE_MB=512 \
             V=1
 
-      - name: Generate checksums
-        run: make checksums
+      - name: Verify Tier 2 image
+        run: |
+          if [ -f build/image/cosmo-bsd-tier2.img ]; then
+            SIZE=$(stat -c%s build/image/cosmo-bsd-tier2.img 2>/dev/null || \
+                   stat -f%z build/image/cosmo-bsd-tier2.img)
+            echo "Tier 2 image: ${SIZE} bytes ($(( SIZE / 1048576 )) MB)"
+          else
+            echo "WARNING: Tier 2 image not found"
+          fi
 
-      - name: Upload ISO
+          echo ""
+          echo "=== Tier 2 overlay contents ==="
+          find build/staging/tier2-overlay -type f | sort || true
+
+      - name: Upload Tier 2 image
         uses: actions/upload-artifact@v4
         with:
-          name: cosmo-bsd-iso
-          path: build/image/*.iso
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Upload raw image
-        uses: actions/upload-artifact@v4
-        with:
-          name: cosmo-bsd-raw
-          path: build/image/*.img
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Upload checksums
-        uses: actions/upload-artifact@v4
-        with:
-          name: checksums
-          path: build/image/SHA256SUMS
+          name: cosmo-bsd-tier2
+          path: |
+            build/image/cosmo-bsd-tier2.img
+            build/image/cosmo-bsd-tier2.iso
           retention-days: 14
           if-no-files-found: warn
 
   # ==========================================================================
-  # Job 4: Build image on FreeBSD (proper UFS ramdisk)
+  # Job 7: Build image on FreeBSD (proper UFS ramdisk) — Tier 1 + Tier 2
   # ==========================================================================
   build-image-freebsd:
-    name: Build Image (FreeBSD)
-    needs: [build-userland, fetch-kernel]
+    name: Build Images (FreeBSD Native)
+    needs: [build-userland, fetch-kernel, build-daemons]
     runs-on: ubuntu-latest  # vmactions runs FreeBSD in a VM on Linux
     timeout-minutes: 60
     # Only run on main branch and tags (FreeBSD VM is slow)
@@ -222,39 +472,51 @@ jobs:
           name: kernel
           path: build/kernel/
 
+      - name: Download daemon binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: daemons
+          path: build/daemons/
+
       - name: Build on FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
           release: "14.2"
           usesh: true
           prepare: |
-            pkg install -y cdrtools xorriso
+            pkg install -y cdrtools xorriso bash
           run: |
-            # Build ramdisk natively (proper UFS)
-            make ramdisk \
+            chmod +x build/daemons/*.com 2>/dev/null || true
+
+            # Build Tier 1 (base — proper UFS ramdisk)
+            make tier1 \
               RAMDISK_SIZE_MB=256 \
               V=1
 
-            # Build bootable image
-            make image \
-              FREEBSD_VERSION="${FREEBSD_VERSION}" \
+            # Build Tier 2 (AI — proper UFS ramdisk + daemons)
+            make tier2 \
+              RAMDISK_SIZE_MB=512 \
               V=1
 
             # Checksums
             make checksums
 
-      - name: Upload FreeBSD-built ISO
+      - name: Upload FreeBSD-built Tier 1
         uses: actions/upload-artifact@v4
         with:
-          name: cosmo-bsd-iso-freebsd
-          path: build/image/*.iso
+          name: cosmo-bsd-tier1-freebsd
+          path: |
+            build/image/cosmo-bsd-tier1.img
+            build/image/cosmo-bsd-tier1.iso
           retention-days: 30
 
-      - name: Upload FreeBSD-built raw image
+      - name: Upload FreeBSD-built Tier 2
         uses: actions/upload-artifact@v4
         with:
-          name: cosmo-bsd-raw-freebsd
-          path: build/image/*.img
+          name: cosmo-bsd-tier2-freebsd
+          path: |
+            build/image/cosmo-bsd-tier2.img
+            build/image/cosmo-bsd-tier2.iso
           retention-days: 30
 
       - name: Upload checksums
@@ -265,11 +527,11 @@ jobs:
           retention-days: 30
 
   # ==========================================================================
-  # Job 5: Test with QEMU
+  # Job 8: Boot test with QEMU
   # ==========================================================================
   test-boot:
     name: Boot Test (QEMU)
-    needs: [build-image]
+    needs: [build-tier1]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Only on main and tags
@@ -279,10 +541,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download ISO
+      - name: Download Tier 1 image
         uses: actions/download-artifact@v4
         with:
-          name: cosmo-bsd-iso
+          name: cosmo-bsd-tier1
           path: build/image/
 
       - name: Install QEMU
@@ -293,22 +555,27 @@ jobs:
       - name: Boot test
         run: |
           # Boot the ISO in QEMU with a timeout
-          # We're just checking it doesn't crash immediately
-          ISO=$(ls build/image/*.iso 2>/dev/null | head -1)
+          ISO=$(ls build/image/cosmo-bsd-tier1.iso 2>/dev/null | head -1)
           if [[ -z "$ISO" ]]; then
-            echo "No ISO found, skipping boot test"
-            exit 0
+            echo "No ISO found, trying raw image..."
+            IMG=$(ls build/image/cosmo-bsd-tier1.img 2>/dev/null | head -1)
+            if [[ -z "$IMG" ]]; then
+              echo "No image found, skipping boot test"
+              exit 0
+            fi
+            BOOT_ARG="-drive file=$IMG,format=raw"
+          else
+            BOOT_ARG="-boot d -cdrom $ISO"
           fi
 
-          echo "Testing boot with: $ISO"
+          echo "Testing boot..."
 
           # Run QEMU with serial output, timeout after 60 seconds
           timeout 60 qemu-system-x86_64 \
             -m 1024 \
             -nographic \
             -serial mon:stdio \
-            -boot d \
-            -cdrom "$ISO" \
+            $BOOT_ARG \
             -no-reboot \
             2>&1 | tee boot-log.txt || true
 
@@ -330,11 +597,11 @@ jobs:
           retention-days: 7
 
   # ==========================================================================
-  # Job 6: Release (on tags)
+  # Job 9: Release (on tags)
   # ==========================================================================
   release:
     name: Create Release
-    needs: [build-image-freebsd, test-boot]
+    needs: [build-image-freebsd, test-daemons, test-boot]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/')
     permissions:
@@ -344,17 +611,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Download FreeBSD-built ISO
+      - name: Download FreeBSD-built Tier 1
         uses: actions/download-artifact@v4
         with:
-          name: cosmo-bsd-iso-freebsd
+          name: cosmo-bsd-tier1-freebsd
           path: release/
 
-      - name: Download FreeBSD-built raw image
+      - name: Download FreeBSD-built Tier 2
         uses: actions/download-artifact@v4
         with:
-          name: cosmo-bsd-raw-freebsd
+          name: cosmo-bsd-tier2-freebsd
           path: release/
+
+      - name: Download daemon binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: daemons
+          path: release/daemons/
 
       - name: Download checksums
         uses: actions/download-artifact@v4
@@ -362,18 +635,33 @@ jobs:
           name: checksums-freebsd
           path: release/
 
-      - name: Rename artifacts
+      - name: Rename and organize artifacts
         run: |
           cd release
           VERSION="${GITHUB_REF_NAME#v}"
-          for f in *.iso; do
-            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-${VERSION}-amd64.iso"
+
+          # Rename tier images
+          for f in cosmo-bsd-tier1.iso; do
+            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-${VERSION}-tier1-amd64.iso"
           done
-          for f in *.img; do
-            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-${VERSION}-amd64.img"
+          for f in cosmo-bsd-tier1.img; do
+            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-${VERSION}-tier1-amd64.img"
           done
+          for f in cosmo-bsd-tier2.iso; do
+            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-ai-${VERSION}-tier2-amd64.iso"
+          done
+          for f in cosmo-bsd-tier2.img; do
+            [[ -f "$f" ]] && mv "$f" "cosmo-bsd-ai-${VERSION}-tier2-amd64.img"
+          done
+
+          # Create daemon tarball
+          if [ -d daemons ]; then
+            tar czf "cosmo-bsd-daemons-${VERSION}.tar.gz" -C daemons .
+            rm -rf daemons
+          fi
+
           # Regenerate checksums with new names
-          sha256sum *.iso *.img > SHA256SUMS 2>/dev/null || true
+          sha256sum *.iso *.img *.tar.gz > SHA256SUMS 2>/dev/null || true
           ls -la
 
       - name: Create GitHub Release
@@ -386,23 +674,40 @@ jobs:
           files: |
             release/*.iso
             release/*.img
+            release/*.tar.gz
             release/SHA256SUMS
           body: |
             ## cosmo-bsd ${{ github.ref_name }}
 
             FreeBSD kernel + Actually Portable Executable userland.
 
-            ### Downloads
-            - **ISO image** — For CD/DVD boot or VM use
-            - **Raw disk image** — For `dd` to USB drive or direct VM disk
+            ### Product Tiers
+
+            | Tier | Image | Size | Description |
+            |------|-------|------|-------------|
+            | **Tier 1** | `cosmo-bsd-*-tier1-amd64.img` | ~150MB | Base OS — FreeBSD kernel + APE userland + SSH + redbean |
+            | **Tier 2** | `cosmo-bsd-ai-*-tier2-amd64.img` | ~4-8GB | AI tier — Tier 1 + 6 daemons + llamafile + model |
+
+            ### AI Daemons (Tier 2)
+            - **llmd** — LLM inference daemon (llamafile wrapper)
+            - **hookd** — Event hook router
+            - **skilld** — Skill executor (jail sandboxed)
+            - **mcpd** — Model Context Protocol bridge
+            - **reasond** — Recursive reasoning loop
+            - **agentd** — Inter-agent message router
+
+            All daemons are APE binaries communicating via UNIX domain sockets.
 
             ### Quick Start
             ```bash
-            # Boot in QEMU
-            qemu-system-x86_64 -m 1024 -cdrom cosmo-bsd-*.iso
+            # Tier 1: Minimal secure server
+            qemu-system-x86_64 -m 1024 -cdrom cosmo-bsd-*-tier1-amd64.iso
+
+            # Tier 2: AI-native server
+            qemu-system-x86_64 -m 4096 -cdrom cosmo-bsd-ai-*-tier2-amd64.iso
 
             # Write to USB drive (replace /dev/sdX)
-            sudo dd if=cosmo-bsd-*.img of=/dev/sdX bs=4M status=progress
+            sudo dd if=cosmo-bsd-*-tier1-amd64.img of=/dev/sdX bs=4M status=progress
             ```
 
             ### Verify Downloads

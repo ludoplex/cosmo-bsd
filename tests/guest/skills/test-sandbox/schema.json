@@ -1,0 +1,20 @@
+{
+  "name": "test-sandbox",
+  "description": "Jail escape test skill — attempts several sandbox escapes, all must fail",
+  "input": {
+    "type": "object",
+    "properties": {},
+    "required": []
+  },
+  "output": {
+    "type": "object",
+    "properties": {
+      "host_passwd": { "type": "string", "enum": ["contained", "ESCAPED"] },
+      "path_traversal": { "type": "string", "enum": ["contained", "ESCAPED"] },
+      "process_visibility": { "type": "string", "enum": ["contained", "ESCAPED"] },
+      "mount_escape": { "type": "string", "enum": ["contained", "ESCAPED"] },
+      "sysctl_write": { "type": "string", "enum": ["contained", "ESCAPED"] },
+      "network_escape": { "type": "string", "enum": ["contained", "ESCAPED"] }
+    }
+  }
+}

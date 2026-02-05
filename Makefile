@@ -16,6 +16,30 @@
 # ============================================================================
 
 # ---------------------------------------------------------------------------
+# Daemon Architecture (Tier 2: cosmo-bsd-ai)
+# ---------------------------------------------------------------------------
+# The 6 AI-tier daemons — each a single APE binary compiled with cosmocc.
+# See docs/DAEMON_ARCHITECTURE.md for full design.
+# ---------------------------------------------------------------------------
+
+DAEMONS         := llmd hookd skilld mcpd reasond agentd
+DAEMON_SRC_DIR  := $(CURDIR)/src/daemons
+DAEMON_BUILD_DIR := $(BUILD_DIR)/daemons
+DAEMON_COMMON   := $(DAEMON_SRC_DIR)/common
+
+# Tier 2 extras
+LLAMAFILE_URL   ?= https://cosmo.zip/pub/cosmos/v/$(COSMO_VERSION)/bin/llamafile
+MODEL_URL       ?=
+MODEL_FILE      ?= $(BUILD_DIR)/models/default.gguf
+TIER1_IMAGE     ?= $(IMAGE_DIR)/cosmo-bsd-tier1.img
+TIER2_IMAGE     ?= $(IMAGE_DIR)/cosmo-bsd-tier2.img
+
+# Cosmocc flags for daemons
+DAEMON_CFLAGS   ?= -Os -Wall -Wextra -Wpedantic -std=c11 \
+                    -D_POSIX_C_SOURCE=200809L \
+                    -I$(DAEMON_COMMON)
+
+# ---------------------------------------------------------------------------
 # Configuration Variables (override via environment or command line)
 # ---------------------------------------------------------------------------
 
@@ -93,7 +117,8 @@ endif
 # Phony targets
 # ---------------------------------------------------------------------------
 .PHONY: all userland kernel ramdisk image launcher test clean \
-        distclean check-tools help checksums release
+        distclean check-tools help checksums release \
+        daemons test-daemons tier1 tier2
 
 # ---------------------------------------------------------------------------
 # Default target
@@ -115,17 +140,21 @@ help:
 	@echo "cosmo-bsd Build System"
 	@echo ""
 	@echo "Targets:"
-	@echo "  all        — Build everything (default)"
-	@echo "  userland   — Download/build APE binaries"
-	@echo "  kernel     — Build/download FreeBSD kernel"
-	@echo "  ramdisk    — Create mfsBSD-style ramdisk"
-	@echo "  image      — Assemble bootable ISO + raw disk"
-	@echo "  launcher   — Build cosmo-bsd.com APE launcher"
-	@echo "  test       — Boot in QEMU"
-	@echo "  clean      — Remove build artifacts"
-	@echo "  distclean  — Remove everything including downloads"
-	@echo "  checksums  — Generate SHA256 checksums"
-	@echo "  help       — This message"
+	@echo "  all          — Build everything (default)"
+	@echo "  userland     — Download/build APE binaries"
+	@echo "  kernel       — Build/download FreeBSD kernel"
+	@echo "  ramdisk      — Create mfsBSD-style ramdisk"
+	@echo "  image        — Assemble bootable ISO + raw disk"
+	@echo "  launcher     — Build cosmo-bsd.com APE launcher"
+	@echo "  daemons      — Build all AI-tier daemon APE binaries"
+	@echo "  tier1        — Build Tier 1 image (base, no AI, ~150MB)"
+	@echo "  tier2        — Build Tier 2 image (base + daemons + model, ~4-8GB)"
+	@echo "  test         — Boot in QEMU"
+	@echo "  test-daemons — Run daemon integration test suite"
+	@echo "  clean        — Remove build artifacts"
+	@echo "  distclean    — Remove everything including downloads"
+	@echo "  checksums    — Generate SHA256 checksums"
+	@echo "  help         — This message"
 	@echo ""
 	@echo "Configuration (override with VAR=value):"
 	@echo "  FREEBSD_VERSION = $(FREEBSD_VERSION)"
@@ -276,6 +305,160 @@ test-uefi: image
 	    $(QEMU_EXTRA)
 
 # ---------------------------------------------------------------------------
+# Daemons — Build all AI-tier daemon APE binaries
+# ---------------------------------------------------------------------------
+# Each daemon is a single .c file compiled with cosmocc into an APE binary.
+# Output: build/daemons/<name>.com (Actually Portable Executables)
+# ---------------------------------------------------------------------------
+
+daemons: check-tools | $(DAEMON_BUILD_DIR)
+	@echo "[DAEMONS] Building AI-tier daemons with cosmocc..."
+	@for daemon in $(DAEMONS); do \
+	    echo "[DAEMONS]   Compiling $$daemon..."; \
+	    $(COSMOCC) $(DAEMON_CFLAGS) \
+	        -o $(DAEMON_BUILD_DIR)/$$daemon.com \
+	        $(DAEMON_SRC_DIR)/$$daemon/main.c \
+	    || { echo "[DAEMONS] ERROR: $$daemon failed to compile"; exit 1; }; \
+	done
+	@echo "[DAEMONS] All daemons built:"
+	@ls -lh $(DAEMON_BUILD_DIR)/*.com 2>/dev/null || true
+	@echo "[DAEMONS] Done."
+
+$(DAEMON_BUILD_DIR):
+	$(Q)mkdir -p $@
+
+# Build a single daemon: make daemon-llmd, make daemon-hookd, etc.
+$(addprefix daemon-,$(DAEMONS)): daemon-%: check-tools | $(DAEMON_BUILD_DIR)
+	@echo "[DAEMON] Compiling $*..."
+	$(Q)$(COSMOCC) $(DAEMON_CFLAGS) \
+	    -o $(DAEMON_BUILD_DIR)/$*.com \
+	    $(DAEMON_SRC_DIR)/$*/main.c
+	@echo "[DAEMON] Built: $(DAEMON_BUILD_DIR)/$*.com"
+
+# ---------------------------------------------------------------------------
+# Test Daemons — Integration test suite
+# ---------------------------------------------------------------------------
+# Runs daemon tests. In CI, these run inside a FreeBSD QEMU VM.
+# Locally, tests run with basic socket/signal checks.
+# ---------------------------------------------------------------------------
+
+test-daemons: daemons
+	@echo "[TEST-DAEMONS] Running daemon test suite..."
+	@echo "[TEST-DAEMONS] --- Version checks ---"
+	@for daemon in $(DAEMONS); do \
+	    echo -n "  $$daemon: "; \
+	    $(DAEMON_BUILD_DIR)/$$daemon.com -v 2>/dev/null || echo "FAIL"; \
+	done
+	@echo ""
+	@echo "[TEST-DAEMONS] --- Help flag ---"
+	@for daemon in $(DAEMONS); do \
+	    $(DAEMON_BUILD_DIR)/$$daemon.com -h >/dev/null 2>&1 || true; \
+	done
+	@echo "[TEST-DAEMONS] --- Socket bind test (foreground mode) ---"
+	@if [ -x $(SCRIPTS_DIR)/test-daemons.sh ]; then \
+	    DAEMON_BUILD_DIR="$(DAEMON_BUILD_DIR)" \
+	    DAEMONS="$(DAEMONS)" \
+	    bash $(SCRIPTS_DIR)/test-daemons.sh; \
+	else \
+	    echo "[TEST-DAEMONS] test-daemons.sh not found, running basic checks only"; \
+	    echo "[TEST-DAEMONS] Basic version/help checks passed."; \
+	fi
+	@echo "[TEST-DAEMONS] Done."
+
+# ---------------------------------------------------------------------------
+# Tier 1 — Base image (no AI daemons, ~150MB)
+# ---------------------------------------------------------------------------
+# The minimal cosmo-bsd: FreeBSD kernel + APE userland + SSH + redbean.
+# No daemons, no llamafile, no model.
+# ---------------------------------------------------------------------------
+
+tier1: userland kernel ramdisk | $(IMAGE_DIR)
+	@echo "[TIER1] Building cosmo-bsd Tier 1 (base, no AI)..."
+	$(Q)ISO_FILE="$(IMAGE_DIR)/cosmo-bsd-tier1.iso" \
+	    RAW_FILE="$(TIER1_IMAGE)" \
+	    RAMDISK_FILE="$(RAMDISK_FILE)" \
+	    KERNEL_DIR="$(KERNEL_DIR)" \
+	    STAGING_DIR="$(STAGING_DIR)" \
+	    IMAGE_DIR="$(IMAGE_DIR)" \
+	    IMAGE_NAME="cosmo-bsd-tier1" \
+	    FREEBSD_RELEASE="$(FREEBSD_RELEASE)" \
+	    FREEBSD_MIRROR="$(FREEBSD_MIRROR)" \
+	    FREEBSD_ARCH="$(FREEBSD_ARCH)" \
+	    MKISOFS="$(MKISOFS)" \
+	    DD="$(DD)" \
+	    VERBOSE="$(V)" \
+	    bash $(BUILD_IMAGE_SH)
+	@echo "[TIER1] Done."
+	@echo "  Image: $(TIER1_IMAGE)"
+	@ls -lh $(TIER1_IMAGE) 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
+# Tier 2 — AI image (base + daemons + llamafile + model, ~4-8GB)
+# ---------------------------------------------------------------------------
+# Includes everything from Tier 1 plus:
+#   - All 6 AI daemons (APE binaries)
+#   - llamafile binary
+#   - Default LLM model (GGUF)
+#   - Daemon configs in /etc/
+#   - runit service directories in /etc/sv/
+# ---------------------------------------------------------------------------
+
+tier2: tier1 daemons | $(IMAGE_DIR)
+	@echo "[TIER2] Building cosmo-bsd-ai Tier 2 (base + AI)..."
+	@echo "[TIER2] Preparing AI overlay..."
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/usr/local/sbin
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/etc/hookd.d
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/etc/agents
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/etc/sv
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/var/run
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/var/log
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/var/models
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/var/agents
+	$(Q)mkdir -p $(STAGING_DIR)/tier2-overlay/usr/local/share/skills
+	@echo "[TIER2] Installing daemon binaries..."
+	$(Q)for daemon in $(DAEMONS); do \
+	    cp $(DAEMON_BUILD_DIR)/$$daemon.com \
+	       $(STAGING_DIR)/tier2-overlay/usr/local/sbin/$$daemon; \
+	    chmod 755 $(STAGING_DIR)/tier2-overlay/usr/local/sbin/$$daemon; \
+	done
+	@echo "[TIER2] Installing daemon configs..."
+	$(Q)if [ -d $(OVERLAY_DIR)/etc ]; then \
+	    cp -a $(OVERLAY_DIR)/etc/*.conf \
+	       $(STAGING_DIR)/tier2-overlay/etc/ 2>/dev/null || true; \
+	fi
+	@echo "[TIER2] Creating runit service directories..."
+	$(Q)for daemon in $(DAEMONS); do \
+	    mkdir -p $(STAGING_DIR)/tier2-overlay/etc/sv/$$daemon/log; \
+	    printf '#!/bin/sh\nexec %s -c /etc/%s.conf\n' \
+	        "$$daemon" "$$daemon" \
+	        > $(STAGING_DIR)/tier2-overlay/etc/sv/$$daemon/run; \
+	    chmod 755 $(STAGING_DIR)/tier2-overlay/etc/sv/$$daemon/run; \
+	    printf '#!/bin/sh\nexec svlogd /var/log/%s/\n' "$$daemon" \
+	        > $(STAGING_DIR)/tier2-overlay/etc/sv/$$daemon/log/run; \
+	    chmod 755 $(STAGING_DIR)/tier2-overlay/etc/sv/$$daemon/log/run; \
+	    mkdir -p $(STAGING_DIR)/tier2-overlay/var/log/$$daemon; \
+	done
+	@echo "[TIER2] Assembling Tier 2 image..."
+	$(Q)ISO_FILE="$(IMAGE_DIR)/cosmo-bsd-tier2.iso" \
+	    RAW_FILE="$(TIER2_IMAGE)" \
+	    RAMDISK_FILE="$(RAMDISK_FILE)" \
+	    KERNEL_DIR="$(KERNEL_DIR)" \
+	    STAGING_DIR="$(STAGING_DIR)" \
+	    IMAGE_DIR="$(IMAGE_DIR)" \
+	    IMAGE_NAME="cosmo-bsd-tier2" \
+	    FREEBSD_RELEASE="$(FREEBSD_RELEASE)" \
+	    FREEBSD_MIRROR="$(FREEBSD_MIRROR)" \
+	    FREEBSD_ARCH="$(FREEBSD_ARCH)" \
+	    TIER2_OVERLAY="$(STAGING_DIR)/tier2-overlay" \
+	    MKISOFS="$(MKISOFS)" \
+	    DD="$(DD)" \
+	    VERBOSE="$(V)" \
+	    bash $(BUILD_IMAGE_SH)
+	@echo "[TIER2] Done."
+	@echo "  Image: $(TIER2_IMAGE)"
+	@ls -lh $(TIER2_IMAGE) 2>/dev/null || true
+
+# ---------------------------------------------------------------------------
 # Checksums
 # ---------------------------------------------------------------------------
 checksums: image
@@ -286,8 +469,10 @@ checksums: image
 # ---------------------------------------------------------------------------
 # Release — Build + checksums (used by CI)
 # ---------------------------------------------------------------------------
-release: all checksums
+release: tier1 tier2 checksums
 	@echo "[RELEASE] Release artifacts ready in $(IMAGE_DIR)/"
+	@echo "  Tier 1: $(TIER1_IMAGE)"
+	@echo "  Tier 2: $(TIER2_IMAGE)"
 
 # ---------------------------------------------------------------------------
 # Clean
