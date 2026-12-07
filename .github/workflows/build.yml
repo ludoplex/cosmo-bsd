@@ -19,10 +19,10 @@ name: Build cosmo-bsd
 
 on:
   push:
-    branches: [main, develop]
+    branches: [master, develop]
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [master]
   workflow_dispatch:
     inputs:
       freebsd_version:
@@ -453,8 +453,8 @@ jobs:
     needs: [build-userland, fetch-kernel, build-daemons]
     runs-on: ubuntu-latest  # vmactions runs FreeBSD in a VM on Linux
     timeout-minutes: 60
-    # Only run on main branch and tags (FreeBSD VM is slow)
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # Only run on the default branch and tags (FreeBSD VM is slow)
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
 
     steps:
       - name: Checkout
@@ -534,8 +534,8 @@ jobs:
     needs: [build-tier1]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Only on main and tags
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    # Only on the default branch and tags
+    if: github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/')
 
     steps:
       - name: Checkout
