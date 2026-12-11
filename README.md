@@ -93,6 +93,26 @@ cosmo-bsd/
 
 🚧 **Research & Architecture Phase** — Feb 2026
 
+## Testing
+
+No hosted CI runs for this repository. Run these from a clean clone before you push.
+
+```sh
+make all V=1 && make checksums
+bash scripts/test-boot.sh --memory 1024 --timeout 180 --verbose
+bash scripts/test-userland.sh --verbose
+bash scripts/test-security.sh --verbose
+bash scripts/test-integration.sh --memory 2048 --verbose
+make daemons COSMOCC=/opt/cosmocc/bin/cosmocc V=1                  # cosmocc 4.0.2
+make tier1 FREEBSD_VERSION=14.2 RAMDISK_SIZE_MB=256 V=1
+make tier2 FREEBSD_VERSION=14.2 COSMOCC=/opt/cosmocc/bin/cosmocc RAMDISK_SIZE_MB=512 V=1
+```
+
+The test scripts need `qemu-system-x86`, `socat` and `jq`. `scripts/test-depenguinator.sh` also needs a Debian cloud image at
+`tests/fixtures/linux-base.qcow2`. Details: [docs/TESTING.md](docs/TESTING.md).
+
+The removed release steps stay in git history: `git log -p -- .github/workflows`.
+
 ## License
 
 BSD-2-Clause (matching FreeBSD)

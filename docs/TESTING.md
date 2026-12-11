@@ -15,7 +15,7 @@
 5. [Depenguinator Replacement Testing](#3-depenguinator-replacement-testing)
 6. [Integration Testing](#4-integration-testing)
 7. [Security Validation](#5-security-validation)
-8. [CI Integration](#6-ci-integration)
+8. [Where The Tests Run](#6-where-the-tests-run)
 9. [Test Matrix](#test-matrix)
 10. [Running Tests Locally](#running-tests-locally)
 11. [Daemon Testing](#daemon-testing)
@@ -391,208 +391,10 @@ diff /tmp/build1.sha256 /tmp/build2.sha256
 
 ---
 
-## 6. CI Integration
+## 6. Where The Tests Run
 
-### GitHub Actions Pipeline
-
-Tests integrate into the CI pipeline as distinct jobs:
-
-```yaml
-# .github/workflows/test.yml
-
-name: cosmo-bsd Tests
-
-on:
-  push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-
-jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build cosmo-bsd image
-        run: make all
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: cosmo-bsd-image
-          path: |
-            build/image/cosmo-bsd.iso
-            build/image/cosmo-bsd.img
-            build/cosmo-bsd.com
-
-  test-boot:
-    needs: build
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        memory: [512, 1024, 2048]
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: cosmo-bsd-image
-          path: build/
-      - name: Install QEMU
-        run: sudo apt-get install -y qemu-system-x86
-      - name: Run boot tests (RAM=${{ matrix.memory }}MB)
-        run: bash scripts/test-boot.sh --memory ${{ matrix.memory }}
-      - name: Upload boot test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: boot-test-${{ matrix.memory }}mb
-          path: build/test-results/boot*
-
-  test-userland:
-    needs: test-boot
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: cosmo-bsd-image
-          path: build/
-      - name: Install QEMU
-        run: sudo apt-get install -y qemu-system-x86
-      - name: Run userland tests
-        run: bash scripts/test-userland.sh
-        timeout-minutes: 15
-      - name: Upload userland test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: userland-test-results
-          path: build/test-results/userland*
-
-  test-integration:
-    needs: test-userland
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: cosmo-bsd-image
-          path: build/
-      - name: Install QEMU
-        run: sudo apt-get install -y qemu-system-x86
-      - name: Run integration tests
-        run: bash scripts/test-integration.sh
-        timeout-minutes: 30
-      - name: Upload integration test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: integration-test-results
-          path: build/test-results/integration*
-
-  test-security:
-    needs: test-boot
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: cosmo-bsd-image
-          path: build/
-      - name: Install QEMU
-        run: sudo apt-get install -y qemu-system-x86
-      - name: Run security tests
-        run: bash scripts/test-security.sh
-        timeout-minutes: 10
-      - name: Upload security test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: security-test-results
-          path: build/test-results/security*
-
-  test-depenguinator:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: cosmo-bsd-image
-          path: build/
-      - name: Install QEMU
-        run: sudo apt-get install -y qemu-system-x86
-      - name: Download base Linux image
-        run: |
-          # TODO: Cache this in CI
-          wget -q https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-nocloud-amd64.qcow2 \
-            -O tests/fixtures/linux-base.qcow2
-      - name: Run depenguinator tests
-        run: bash scripts/test-depenguinator.sh
-        timeout-minutes: 20
-      - name: Upload depenguinator test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: depenguinator-test-results
-          path: build/test-results/depenguinator*
-
-  test-reproducible:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build #1
-        run: |
-          make clean && make image
-          sha256sum build/image/cosmo-bsd.img > /tmp/build1.sha256
-      - name: Build #2
-        run: |
-          make clean && make image
-          sha256sum build/image/cosmo-bsd.img > /tmp/build2.sha256
-      - name: Compare builds
-        run: diff /tmp/build1.sha256 /tmp/build2.sha256
-
-  aggregate-results:
-    needs: [test-boot, test-userland, test-integration, test-security, test-depenguinator]
-    if: always()
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download all test results
-        uses: actions/download-artifact@v4
-        with:
-          path: all-results/
-      - name: Generate aggregate report
-        run: |
-          python3 scripts/aggregate-test-results.py all-results/ \
-            > build/test-results/test-report.json
-      - name: Upload final report
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-report
-          path: build/test-results/test-report.json
-      - name: Post results summary
-        run: |
-          python3 -c "
-          import json, sys
-          report = json.load(open('build/test-results/test-report.json'))
-          total = report['total']
-          passed = report['passed']
-          failed = report['failed']
-          print(f'## Test Results: {passed}/{total} passed')
-          if failed > 0:
-              print(f'### ❌ {failed} tests failed')
-              for f in report.get('failures', []):
-                  print(f'- {f[\"name\"]}: {f[\"reason\"]}')
-              sys.exit(1)
-          print('### ✅ All tests passed')
-          "
-```
+No hosted CI runs for this repository. Run the tests on your own machines before you push. The commands are in
+"Testing" in [README.md](../README.md) and in "Running Tests Locally" below.
 
 ### Test Matrix
 
@@ -605,7 +407,7 @@ jobs:
 
 ### Artifacts
 
-Every CI run produces:
+Every full test run produces:
 
 ```
 test-report.json          # Machine-readable aggregate
@@ -1356,30 +1158,10 @@ cosmo-bsd/
 │               └── schema.json
 ```
 
-**CI integration** — add to `.github/workflows/test.yml`:
+**Run it** after the boot test passes:
 
-```yaml
-  test-daemons:
-    needs: test-boot
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Download build artifacts
-        uses: actions/download-artifact@v4
-        with:
-          name: cosmo-bsd-image
-          path: build/
-      - name: Install QEMU
-        run: sudo apt-get install -y qemu-system-x86
-      - name: Run daemon tests
-        run: bash scripts/test-daemons.sh --memory 4096
-        timeout-minutes: 20
-      - name: Upload daemon test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: daemon-test-results
-          path: build/test-results/daemons*
+```sh
+bash scripts/test-daemons.sh --memory 4096
 ```
 
 ### 7.9 Daemon Test Matrix
