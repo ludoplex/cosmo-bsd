@@ -1,7 +1,7 @@
 # $FreeBSD$
 
 PORTNAME=	cosmocc
-DISTVERSION=	4.0.2
+DISTVERSION=	5.0.0
 CATEGORIES=	devel
 MASTER_SITES=	https://cosmo.zip/pub/cosmocc/
 DISTNAME=	cosmocc-${DISTVERSION}

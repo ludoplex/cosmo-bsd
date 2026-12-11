@@ -557,7 +557,7 @@ The key platform-specific API gaps in Cosmopolitan (as of 2026):
 ```makefile
 # /usr/ports/devel/cosmocc/Makefile
 PORTNAME=       cosmocc
-DISTVERSION=    4.0.2
+DISTVERSION=    5.0.0
 CATEGORIES=     devel
 MASTER_SITES=   https://cosmo.zip/pub/cosmocc/
 DISTNAME=       cosmocc-${DISTVERSION}
@@ -877,7 +877,7 @@ https://cosmo-pkg.example.org/
       "description": "GNU Bourne-Again Shell",
       "license": "GPL3",
       "url": "bin/bash.com",
-      "cosmopolitan_version": "4.0.2",
+      "cosmopolitan_version": "5.0.0",
       "build_date": "2026-02-04T12:00:00Z"
     },
     "curl": {
@@ -890,7 +890,7 @@ https://cosmo-pkg.example.org/
       "description": "Command line data transfer tool",
       "license": "MIT",
       "url": "bin/curl.com",
-      "cosmopolitan_version": "4.0.2",
+      "cosmopolitan_version": "5.0.0",
       "build_date": "2026-02-04T12:05:00Z",
       "notes": "Built with mbedTLS (no OpenSSL)"
     }

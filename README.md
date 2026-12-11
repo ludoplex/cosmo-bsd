@@ -103,7 +103,7 @@ bash scripts/test-boot.sh --memory 1024 --timeout 180 --verbose
 bash scripts/test-userland.sh --verbose
 bash scripts/test-security.sh --verbose
 bash scripts/test-integration.sh --memory 2048 --verbose
-make daemons COSMOCC=/opt/cosmocc/bin/cosmocc V=1                  # cosmocc 4.0.2
+make daemons COSMOCC=/opt/cosmocc/bin/cosmocc V=1                  # cosmocc 5.0.0
 make tier1 FREEBSD_VERSION=14.2 RAMDISK_SIZE_MB=256 V=1
 make tier2 FREEBSD_VERSION=14.2 COSMOCC=/opt/cosmocc/bin/cosmocc RAMDISK_SIZE_MB=512 V=1
 ```

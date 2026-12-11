@@ -37,7 +37,7 @@ that can also run on Linux, macOS, and Windows.
 
 ```bash
 # Download cosmocc
-curl -fsSL https://cosmo.zip/pub/cosmocc/cosmocc-4.0.2.zip -o cosmocc.zip
+curl -fsSL https://cosmo.zip/pub/cosmocc/cosmocc-5.0.0.zip -o cosmocc.zip
 unzip cosmocc.zip -d /opt/cosmocc
 export PATH="/opt/cosmocc/bin:$PATH"
 
@@ -136,7 +136,7 @@ Override any of these on the command line:
 make all FREEBSD_VERSION=14.2
 
 # Cosmopolitan version
-make all COSMO_VERSION=4.0.2
+make all COSMO_VERSION=5.0.0
 
 # Ramdisk size (increase if adding many binaries)
 make all RAMDISK_SIZE_MB=512
@@ -157,7 +157,8 @@ make test QEMU_MEM=2048 QEMU_CPUS=4
 |----------|---------|-------------|
 | `FREEBSD_VERSION` | `14.2` | FreeBSD release version |
 | `FREEBSD_ARCH` | `amd64` | Target architecture |
-| `COSMO_VERSION` | `4.0.2` | Cosmopolitan Libc version |
+| `COSMO_VERSION` | `5.0.0` | Cosmopolitan compiler version |
+| `COSMOS_BIN_VERSION` | `4.0.2` | Version of the prebuilt programs (5.0.0 ships none) |
 | `COSMOCC` | `cosmocc` | Path to cosmocc compiler |
 | `RAMDISK_SIZE_MB` | `256` | Ramdisk image size in MB |
 | `QEMU_MEM` | `1024` | QEMU memory in MB |
