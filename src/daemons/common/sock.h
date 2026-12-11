@@ -7,6 +7,7 @@
 #ifndef COSMOBSD_SOCK_H
 #define COSMOBSD_SOCK_H
 
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/stat.h>

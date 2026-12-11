@@ -24,7 +24,7 @@
 
 DAEMONS         := llmd hookd skilld mcpd reasond agentd
 DAEMON_SRC_DIR  := $(CURDIR)/src/daemons
-DAEMON_BUILD_DIR := $(BUILD_DIR)/daemons
+DAEMON_BUILD_DIR = $(BUILD_DIR)/daemons
 DAEMON_COMMON   := $(DAEMON_SRC_DIR)/common
 
 # Tier 2 extras
@@ -36,7 +36,7 @@ TIER2_IMAGE     ?= $(IMAGE_DIR)/cosmo-bsd-tier2.img
 
 # Cosmocc flags for daemons
 DAEMON_CFLAGS   ?= -Os -Wall -Wextra -Wpedantic -std=c11 \
-                    -D_POSIX_C_SOURCE=200809L \
+                    -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
                     -I$(DAEMON_COMMON)
 
 # ---------------------------------------------------------------------------
