@@ -24,11 +24,11 @@
 
 DAEMONS         := llmd hookd skilld mcpd reasond agentd
 DAEMON_SRC_DIR  := $(CURDIR)/src/daemons
-DAEMON_BUILD_DIR := $(BUILD_DIR)/daemons
+DAEMON_BUILD_DIR = $(BUILD_DIR)/daemons
 DAEMON_COMMON   := $(DAEMON_SRC_DIR)/common
 
 # Tier 2 extras
-LLAMAFILE_URL   ?= https://cosmo.zip/pub/cosmos/v/$(COSMO_VERSION)/bin/llamafile
+LLAMAFILE_URL   ?= https://cosmo.zip/pub/cosmos/v/$(COSMOS_BIN_VERSION)/bin/llamafile
 MODEL_URL       ?=
 MODEL_FILE      ?= $(BUILD_DIR)/models/default.gguf
 TIER1_IMAGE     ?= $(IMAGE_DIR)/cosmo-bsd-tier1.img
@@ -36,7 +36,7 @@ TIER2_IMAGE     ?= $(IMAGE_DIR)/cosmo-bsd-tier2.img
 
 # Cosmocc flags for daemons
 DAEMON_CFLAGS   ?= -Os -Wall -Wextra -Wpedantic -std=c11 \
-                    -D_POSIX_C_SOURCE=200809L \
+                    -D_POSIX_C_SOURCE=200809L -D_GNU_SOURCE \
                     -I$(DAEMON_COMMON)
 
 # ---------------------------------------------------------------------------
@@ -53,8 +53,11 @@ FREEBSD_MIRROR     ?= https://download.freebsd.org/releases/$(FREEBSD_ARCH)/$(FR
 COSMOCC            ?= cosmocc
 COSMOCXX           ?= cosmoc++
 COSMOAR            ?= cosmoar
-COSMO_VERSION      ?= 4.0.2
-COSMO_ZIP_BASE     ?= https://cosmo.zip/pub/cosmos/v/$(COSMO_VERSION)/bin
+COSMO_VERSION      ?= 5.0.0
+# Prebuilt programs. Cosmopolitan 5.0.0 ships only the compiler, so 4.0.2 is the last version
+# with programs to download. Replace this when the userland is built from ports with 5.0.0.
+COSMOS_BIN_VERSION ?= 4.0.2
+COSMO_ZIP_BASE     ?= https://cosmo.zip/pub/cosmos/v/$(COSMOS_BIN_VERSION)/bin
 
 # Build directories
 BUILD_DIR          ?= $(CURDIR)/build

@@ -180,27 +180,16 @@ Key files:
 - `/usr/local/etc/poudriere.d/` — Per-jail, per-ports-tree config
 - Jail sets can have custom `make.conf` overlays
 
-For Cosmopolitan builds, we would create a dedicated poudriere **set**:
+To build ports as APE, copy the files from this repo over a ports tree and run a normal bulk build. This was run on FreeBSD 15.1 amd64:
 
 ```sh
-# Create a poudriere set for Cosmopolitan builds
-poudriere jail -c -j 14amd64 -v 14.2-RELEASE -a amd64
-poudriere ports -c -p default
-
-# Custom make.conf for the cosmo set
-cat > /usr/local/etc/poudriere.d/14amd64-cosmo-make.conf << 'EOF'
-DEFAULT_VERSIONS+= cosmopolitan=yes
-# Global USES injection — every port gets USES+=cosmopolitan
-# (This doesn't actually work this way; see Section 2 for the real approach)
-EOF
+poudriere jail -c -j 151amd64 -v 15.1-RELEASE -a amd64
+poudriere ports -c -p cosmo
+cp -R overlay/usr/ports/ "$(poudriere ports -lq | awk '$1 == "cosmo" { print $NF }')/"
+poudriere bulk -j 151amd64 -p cosmo -b latest shells/dash textproc/jq
 ```
 
-**The real approach for bulk builds**: We'd create a curated list of known-compatible ports and build only those:
-
-```sh
-# Build only known-compatible ports
-poudriere bulk -j 14amd64 -p default -z cosmo -f /usr/local/etc/poudriere.d/cosmo-portlist
-```
+Keep this ports tree apart from the one for native packages. A library built by cosmocc cannot be linked into a native FreeBSD program.
 
 ---
 
@@ -215,270 +204,33 @@ The framework must:
 3. **Change output format** to APE (`.com` suffix optional but informative)
 4. **Disable shared library building** — no `.so` files
 5. **Gracefully handle incompatible ports** — `BROKEN` with clear message
-6. **Support arguments** for fine-tuning: `USES=cosmopolitan:ape,noshared`
+6. **Leave the port unchanged**: one line in a `Makefile.local` beside the port turns it on
 7. **Coexist** with other USES modules (cmake, autotools, etc.)
 
-### 2.2 Draft `Mk/Uses/cosmopolitan.mk`
+### 2.2 `Mk/Uses/cosmopolitan.mk`
 
-```makefile
-# $FreeBSD$
-#
-# Mk/Uses/cosmopolitan.mk - Build ports as Cosmopolitan APE binaries
-#
-# USES=cosmopolitan[:ARGS]
-#
-# Arguments:
-#   ape       - Build as APE (Actually Portable Executable) format (default)
-#   elf       - Build as static Cosmopolitan ELF (no APE header)
-#   nofat     - Don't build fat binary (single arch, smaller)
-#   mode=MODE - Cosmopolitan mode: tiny, opt, rel, dbg (default: opt)
-#
-# This module:
-#   - Sets CC/CXX/CPP/AR to the Cosmopolitan toolchain
-#   - Forces static linking
-#   - Disables shared library building
-#   - Sets appropriate CFLAGS/LDFLAGS for Cosmopolitan
-#   - Appends .com suffix to installed binaries (optional)
-#   - Marks ports with known incompatibilities as BROKEN
-#
-# Ports can set these before including bsd.port.mk:
-#   COSMO_BROKEN=       reason   # Port is known-incompatible with Cosmopolitan
-#   COSMO_UNSAFE=       yes      # Port uses platform-specific APIs; build may fail
-#   COSMO_EXTRA_FLAGS=  ...      # Additional cosmocc flags
-#
-# MAINTAINER: cosmo-bsd@FreeBSD.org
-#
+The module is [overlay/usr/ports/Mk/Uses/cosmopolitan.mk](../overlay/usr/ports/Mk/Uses/cosmopolitan.mk). It takes no arguments. These are the parts that are not obvious:
 
-.if !defined(_INCLUDE_USES_COSMOPOLITAN_MK)
-_INCLUDE_USES_COSMOPOLITAN_MK= yes
-
-# -----------------------------------------------------------------------
-# Dependency on the Cosmopolitan toolchain
-# -----------------------------------------------------------------------
-BUILD_DEPENDS+= cosmocc:devel/cosmocc
-
-# -----------------------------------------------------------------------
-# Parse arguments
-# -----------------------------------------------------------------------
-_COSMO_ARGS=    ${cosmopolitan_ARGS}
-
-# Default mode
-_COSMO_MODE=    opt
-.if ${_COSMO_ARGS:Mmode=*}
-_COSMO_MODE=    ${_COSMO_ARGS:Mmode=*:C/mode=//}
-.endif
-
-# APE format (default) vs ELF
-_COSMO_FORMAT=  ape
-.if ${_COSMO_ARGS:Melf}
-_COSMO_FORMAT=  elf
-.endif
-
-# Fat binary (default yes)
-_COSMO_FAT=     yes
-.if ${_COSMO_ARGS:Mnofat}
-_COSMO_FAT=     no
-.endif
-
-# -----------------------------------------------------------------------
-# Check for known-broken ports
-# -----------------------------------------------------------------------
-.if defined(COSMO_BROKEN)
-BROKEN=         Cosmopolitan: ${COSMO_BROKEN}
-.endif
-
-# Categories that are fundamentally incompatible
-_COSMO_BROKEN_CATEGORIES= x11 x11-clocks x11-drivers x11-fm x11-fonts \
-    x11-servers x11-themes x11-toolkits x11-wm wayland \
-    linux-* emulators/wine* sysutils/lkl
-
-.for _cat in ${_COSMO_BROKEN_CATEGORIES}
-.  if ${CATEGORIES:M${_cat}}
-BROKEN=         Cosmopolitan: category ${_cat} requires platform-specific APIs
-.  endif
-.endfor
-
-# -----------------------------------------------------------------------
-# Compiler toolchain override
-# -----------------------------------------------------------------------
-COSMOCC_PREFIX?=        ${LOCALBASE}/cosmocc/bin
-
-CC=             ${COSMOCC_PREFIX}/cosmocc
-CXX=            ${COSMOCC_PREFIX}/cosmoc++
-CPP=            ${COSMOCC_PREFIX}/cosmocc -E
-AR=             ${COSMOCC_PREFIX}/cosmoar
-RANLIB=         ${COSMOCC_PREFIX}/cosmoar s
-# cosmocc handles linking internally
-LD=             ${COSMOCC_PREFIX}/cosmocc
-NM=             ${COSMOCC_PREFIX}/x86_64-unknown-cosmo-nm
-STRIP=          ${COSMOCC_PREFIX}/x86_64-unknown-cosmo-strip
-OBJDUMP=        ${COSMOCC_PREFIX}/x86_64-unknown-cosmo-objdump
-OBJCOPY=        ${COSMOCC_PREFIX}/x86_64-unknown-cosmo-objcopy
-
-# -----------------------------------------------------------------------
-# Compiler flags
-# -----------------------------------------------------------------------
-# cosmocc implies -static; explicit flag for build systems that check
-CFLAGS+=        -static
-CXXFLAGS+=      -static
-LDFLAGS+=       -static
-
-# Cosmopolitan mode flags
-.if ${_COSMO_MODE} == "tiny"
-CFLAGS+=        -Os -DNDEBUG
-CXXFLAGS+=      -Os -DNDEBUG
-.elif ${_COSMO_MODE} == "opt"
-CFLAGS+=        -O2
-CXXFLAGS+=      -O2
-.elif ${_COSMO_MODE} == "rel"
-CFLAGS+=        -O2 -DNDEBUG
-CXXFLAGS+=      -O2 -DNDEBUG
-.elif ${_COSMO_MODE} == "dbg"
-CFLAGS+=        -g -O0
-CXXFLAGS+=      -g -O0
-.endif
-
-# Force Cosmopolitan to expose POSIX APIs
-CFLAGS+=        -D_COSMO_SOURCE
-CXXFLAGS+=      -D_COSMO_SOURCE
-
-# User-supplied extra flags
-.if defined(COSMO_EXTRA_FLAGS)
-CFLAGS+=        ${COSMO_EXTRA_FLAGS}
-CXXFLAGS+=      ${COSMO_EXTRA_FLAGS}
-.endif
-
-# -----------------------------------------------------------------------
-# Disable shared libraries entirely
-# -----------------------------------------------------------------------
-
-# For libtool-based builds
-CONFIGURE_ARGS+=        --disable-shared --enable-static
-# Prevent libtool from doing anything clever
-CONFIGURE_ENV+=         lt_cv_deplibs_check_method=pass_all
-
-# For cmake-based builds
-CMAKE_ARGS+=    -DBUILD_SHARED_LIBS=OFF \
-                -DCMAKE_FIND_LIBRARY_SUFFIXES=".a" \
-                -DCMAKE_EXE_LINKER_FLAGS="-static"
-
-# For meson-based builds
-MESON_ARGS+=    -Ddefault_library=static
-
-# Override LIB_DEPENDS — under Cosmopolitan, everything is static.
-# Convert LIB_DEPENDS to BUILD_DEPENDS where possible.
-# This is approximate; some ports will need manual adjustment.
-# TODO: Implement _COSMO_CONVERT_LIBDEPENDS
-
-# -----------------------------------------------------------------------
-# Environment overrides for build systems
-# -----------------------------------------------------------------------
-MAKE_ENV+=      CC="${CC}" CXX="${CXX}" CPP="${CPP}" \
-                AR="${AR}" RANLIB="${RANLIB}" LD="${LD}" \
-                NM="${NM}" STRIP="${STRIP}" \
-                OBJDUMP="${OBJDUMP}" OBJCOPY="${OBJCOPY}"
-
-CONFIGURE_ENV+= CC="${CC}" CXX="${CXX}" CPP="${CPP}" \
-                AR="${AR}" RANLIB="${RANLIB}" LD="${LD}" \
-                NM="${NM}" STRIP="${STRIP}" \
-                OBJDUMP="${OBJDUMP}" OBJCOPY="${OBJCOPY}"
-
-# Many configure scripts check for library functions via linking.
-# Cosmopolitan's libc has most POSIX functions but configure may
-# get confused by the cross-compilation nature. Force cross-compile mode.
-CONFIGURE_ARGS+=        --host=x86_64-unknown-cosmo
-
-# -----------------------------------------------------------------------
-# APE binary handling
-# -----------------------------------------------------------------------
-.if ${_COSMO_FORMAT} == "ape"
-# APE binaries work as-is on Linux/FreeBSD/Windows/macOS.
-# The .com suffix is optional but descriptive.
-# We set a plist substitution so ports can use %%COSMO_SUFFIX%%
-PLIST_SUB+=     COSMO_SUFFIX=".com" COSMO_FORMAT="ape"
-.else
-PLIST_SUB+=     COSMO_SUFFIX="" COSMO_FORMAT="elf"
-.endif
-
-# -----------------------------------------------------------------------
-# Post-build: verify output is actually APE/Cosmopolitan
-# -----------------------------------------------------------------------
-_COSMO_POST_BUILD=      ${ECHO_CMD} "==> Verifying Cosmopolitan binary format..."
-
-.if ${_COSMO_FORMAT} == "ape"
-_COSMO_VERIFY= @for f in ${STAGEDIR}${PREFIX}/bin/*; do \
-    if [ -f "$$f" ] && [ -x "$$f" ]; then \
-        if head -c 2 "$$f" | grep -q 'MZ'; then \
-            ${ECHO_CMD} "  APE verified: $$f"; \
-        else \
-            ${ECHO_CMD} "  WARNING: $$f does not appear to be APE format"; \
-        fi; \
-    fi; \
-done
-.endif
-
-# Hook the verification into post-build
-post-build: _cosmo-verify-format
-_cosmo-verify-format:
-	${_COSMO_VERIFY}
-
-# -----------------------------------------------------------------------
-# Package metadata
-# -----------------------------------------------------------------------
-# Mark packages built with Cosmopolitan
-PKGNAMESUFFIX?=
-PKGNAMESUFFIX:= ${PKGNAMESUFFIX}-cosmo
-
-# Add annotation to the package
-PKG_NOTES+=     cosmopolitan
-PKG_NOTE_cosmopolitan= "Built with Cosmopolitan Libc as an Actually Portable Executable"
-
-# -----------------------------------------------------------------------
-# FLAVOR support (allow both native and cosmo builds)
-# -----------------------------------------------------------------------
-# Ports can define:
-#   FLAVORS= default cosmo
-# And then conditionally:
-#   .if ${FLAVOR:U} == cosmo
-#   USES+= cosmopolitan
-#   .endif
-# This allows a single port to produce both native and APE packages.
-
-.endif # !defined(_INCLUDE_USES_COSMOPOLITAN_MK)
-```
+| What it does | Why |
+|---|---|
+| Never strips | `strip` breaks an APE and reports no error |
+| Sets `CONFIG_SITE=/dev/null` | Ports give `configure` ready answers that describe FreeBSD's C library, not Cosmopolitan's |
+| Sets `SSP_UNSAFE` | Cosmopolitan has no `__stack_chk_fail`, so these programs have no stack protector |
+| Stages `.aarch64/*.a` | cosmocc keeps the arm64 half of each library in that hidden folder, and installers miss it |
+| Changes `LIB_DEPENDS` to build dependencies on `.a` files | There are no shared libraries |
+| Calls `cosmocc-ports` | `cosmocc` refuses arguments that contain spaces, and `configure` scripts pass some |
+| Writes the packing list from the staged files | The port's own list names shared libraries that do not exist |
+| Stops the build if a native program was staged | A port can ignore `CC` |
 
 ### 2.3 Usage Examples
 
-**Simple port using `USES=cosmopolitan`:**
+**An existing port, unchanged.** Put this in `Makefile.local` beside the port's `Makefile`, and do the same for each library it links:
 
 ```makefile
-# /usr/ports/editors/cosmo-vis/Makefile
-PORTNAME=       vis
-DISTVERSION=    0.9
-CATEGORIES=     editors
-MASTER_SITES=   https://github.com/martanne/vis/releases/download/v${DISTVERSION}/
-
-MAINTAINER=     cosmo-bsd@FreeBSD.org
-COMMENT=        Vi-like editor with sam/structural regex (APE binary)
-
-LICENSE=        ISC
-
-USES=           cosmopolitan:ape,mode=opt
-
-# vis uses configure (non-autotools), needs tweaks
-HAS_CONFIGURE=  yes
-CONFIGURE_ARGS+=        --prefix=${PREFIX}
-
-# Cosmopolitan-specific: vis uses ncurses
-# In native builds this would be LIB_DEPENDS.
-# For Cosmopolitan, we rely on cosmocc's built-in terminal support
-# or build ncurses statically into the Cosmopolitan sysroot.
-BUILD_DEPENDS+= ${COSMOCC_PREFIX}/include/ncurses.h:devel/cosmocc
-
-PLIST_FILES=    bin/vis bin/vis-menu bin/vis-open bin/vis-clipboard
-
-.include <bsd.port.mk>
+USES+=	cosmopolitan
 ```
+
+The package name gets the suffix `-cosmo`. `shells/dash`, `devel/oniguruma` and `textproc/jq` in `overlay/usr/ports` are built this way.
 
 **Port with FLAVOR support (both native and APE):**
 
@@ -500,7 +252,6 @@ FLAVOR?=        ${FLAVORS:[1]}
 
 .if ${FLAVOR} == cosmo
 USES+=          cosmopolitan
-PKGNAMESUFFIX=  -cosmo
 COMMENT+=       (Actually Portable Executable)
 .endif
 
@@ -517,7 +268,7 @@ Ports that need APIs not in Cosmopolitan need special handling:
 
 ```makefile
 # Approach 1: Mark as broken with clear reason
-COSMO_BROKEN=   requires kqueue(2) which Cosmopolitan maps to epoll on Linux
+BROKEN=         requires kqueue(2) which Cosmopolitan maps to epoll on Linux
 
 # Approach 2: Conditional features
 .if ${USES:Mcosmopolitan}
@@ -552,57 +303,9 @@ The key platform-specific API gaps in Cosmopolitan (as of 2026):
 
 ## 3. cosmocc as a FreeBSD Port
 
-### 3.1 Port Design: `devel/cosmocc`
+### 3.1 `devel/cosmocc`
 
-```makefile
-# /usr/ports/devel/cosmocc/Makefile
-PORTNAME=       cosmocc
-DISTVERSION=    4.0.2
-CATEGORIES=     devel
-MASTER_SITES=   https://cosmo.zip/pub/cosmocc/
-DISTNAME=       cosmocc-${DISTVERSION}
-EXTRACT_SUFX=   .zip
-
-MAINTAINER=     cosmo-bsd@FreeBSD.org
-COMMENT=        Cosmopolitan Libc C/C++ compiler toolchain
-WWW=            https://github.com/jart/cosmopolitan
-
-LICENSE=        ISC
-LICENSE_FILE=   ${WRKSRC}/LICENSE
-
-# cosmocc is distributed as a pre-built toolchain (GCC-based cross-compiler).
-# It ships its own binutils, GCC, and the Cosmopolitan Libc sysroot.
-# No compilation is needed — just extract and install.
-NO_BUILD=       yes
-
-# cosmocc relies on the APE loader being available on the host.
-# On FreeBSD, this means either:
-#   1. The binfmt_misc/APE loader is installed, OR
-#   2. cosmocc binaries are assimilated to native ELF
-RUN_DEPENDS+=   ape-loader>0:sysutils/ape-loader
-
-# cosmocc internally uses bash scripts
-RUN_DEPENDS+=   bash:shells/bash
-
-# The toolchain is ~500MB extracted
-DIST_SUBDIR=    cosmocc
-
-# Don't strip — these are cross-compilation tools
-STRIP=          # empty
-
-do-install:
-	@${MKDIR} ${STAGEDIR}${PREFIX}/cosmocc
-	(cd ${WRKSRC} && ${COPYTREE_BIN} bin ${STAGEDIR}${PREFIX}/cosmocc/)
-	(cd ${WRKSRC} && ${COPYTREE_SHARE} include ${STAGEDIR}${PREFIX}/cosmocc/)
-	(cd ${WRKSRC} && ${COPYTREE_SHARE} lib ${STAGEDIR}${PREFIX}/cosmocc/)
-	(cd ${WRKSRC} && ${COPYTREE_SHARE} libexec ${STAGEDIR}${PREFIX}/cosmocc/)
-	# Create convenience symlinks
-	${LN} -sf ../cosmocc/bin/cosmocc ${STAGEDIR}${PREFIX}/bin/cosmocc
-	${LN} -sf ../cosmocc/bin/cosmoc++ ${STAGEDIR}${PREFIX}/bin/cosmoc++
-	${LN} -sf ../cosmocc/bin/cosmoar ${STAGEDIR}${PREFIX}/bin/cosmoar
-
-.include <bsd.port.mk>
-```
+The port is in [overlay/usr/ports/devel/cosmocc](../overlay/usr/ports/devel/cosmocc). It unpacks the release zip into `${PREFIX}/cosmocc` and adds `cosmocc-ports` and `cosmoc++-ports`. It builds nothing, and it does not need the APE loader.
 
 ### 3.2 APE Loader Port: `sysutils/ape-loader`
 
@@ -877,7 +580,7 @@ https://cosmo-pkg.example.org/
       "description": "GNU Bourne-Again Shell",
       "license": "GPL3",
       "url": "bin/bash.com",
-      "cosmopolitan_version": "4.0.2",
+      "cosmopolitan_version": "5.0.0",
       "build_date": "2026-02-04T12:00:00Z"
     },
     "curl": {
@@ -890,7 +593,7 @@ https://cosmo-pkg.example.org/
       "description": "Command line data transfer tool",
       "license": "MIT",
       "url": "bin/curl.com",
-      "cosmopolitan_version": "4.0.2",
+      "cosmopolitan_version": "5.0.0",
       "build_date": "2026-02-04T12:05:00Z",
       "notes": "Built with mbedTLS (no OpenSSL)"
     }
@@ -1100,16 +803,16 @@ The only place this matters is if someone wants to build Cosmopolitan libc itsel
 
 ```
 [x] Architecture document (this file)
-[ ] Create devel/cosmocc port (pre-built toolchain)
+[x] Create devel/cosmocc port (pre-built toolchain)
 [ ] Create sysutils/ape-loader port
-[ ] Test: can cosmocc run on FreeBSD 14.2-RELEASE?
-[ ] Build one trivial C program with cosmocc on FreeBSD
+[x] Test: can cosmocc run on FreeBSD? Yes, on 15.1-RELEASE. 14.2 was not tried.
+[x] Build one trivial C program with cosmocc on FreeBSD
 ```
 
 ### Phase 1: Proof of Concept (Weeks 3–6)
 
 ```
-[ ] Write Mk/Uses/cosmopolitan.mk (v0.1)
+[x] Write Mk/Uses/cosmopolitan.mk (v0.1)
 [ ] Build 5 "Golden" ports as APE:
     - shells/oksh (simple, POSIX shell)
     - textproc/jq (JSON tool, minimal deps)
